@@ -104,6 +104,19 @@ class TestTableConflicts:
             == []
         )
 
+    def test_table_owned_by_another_pipeline_in_this_bundle_is_a_conflict(self) -> None:
+        list_tables, get = _workspace(
+            {("main_prod_dev", "sales_dev"): [{"name": "account", "pipeline_id": "p2"}]},
+            {"p2": _pipeline("[dev me] lfc-other_conn-dev", OWN)},
+        )
+        conflicts = generate_bundle.find_table_conflicts(
+            _plan(_item()), "main_prod_dev", "acme", list_tables, get
+        )
+        assert [(c["target"], c["table"]) for c in conflicts] == [
+            ("dev", "main_prod_dev.sales_dev.account")
+        ]
+        assert "lfc-other_conn-dev" in conflicts[0]["owner"]
+
     def test_plain_table_is_a_conflict(self) -> None:
         list_tables, get = _workspace(
             {("main_prod", "sales"): [{"name": "account", "table_type": "MANAGED"}]}, {}

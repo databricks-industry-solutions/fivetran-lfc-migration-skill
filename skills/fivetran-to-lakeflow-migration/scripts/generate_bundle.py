@@ -98,8 +98,8 @@ def find_table_conflicts(
     list_tables: Callable[[str, str], list[dict]],
     get: Callable[[str], dict | None],
 ) -> list[dict[str, str]]:
-    """Destination tables that already exist, per target, and do not belong to a
-    pipeline deployed from this bundle."""
+    """Destination tables that already exist, per target, and do not belong to the
+    pipeline this bundle deploys for them."""
     targets = [
         ("dev", dev_catalog, DEV_SCHEMA_SUFFIX),
         ("prod", plan["target_catalog"], ""),
@@ -120,7 +120,9 @@ def find_table_conflicts(
                 owner_id = table.get("pipeline_id")
                 pipeline = get(owner_id) if owner_id else None
                 bundle = _owner_bundle(pipeline)
-                if bundle == bundle_name:
+                if bundle == bundle_name and is_pipeline_name_for(
+                    (pipeline or {}).get("name", ""), item["target"]["pipeline_name"]
+                ):
                     continue
                 if owner_id:
                     name = (pipeline or {}).get("name", "name unknown")
