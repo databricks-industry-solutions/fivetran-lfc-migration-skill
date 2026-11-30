@@ -403,16 +403,6 @@ class TestBuildPlan:
         )
         assert plan["summary"]["jobs_required"] == 2
 
-    def test_mar_is_joined_by_destination_schema(self) -> None:
-        # The Platform Connector keys MAR by connection name, which is the
-        # destination schema, not the REST API's connection id.
-        plan = build_plan(
-            _inventory(_connection(objects=[_table()])),
-            "main_prod",
-            mar={"by_connection": {"sales": 125000}},
-        )
-        assert plan["items"][0]["fivetran"]["monthly_mar"] == 125000
-
 
 class TestSchedule:
     @pytest.mark.parametrize("minutes,expected", sorted(CRON_BY_MINUTES.items()))

@@ -187,7 +187,6 @@ ConnectionLookup = Callable[[str], dict[str, Any] | None]
 def build_plan(
     inventory: dict[str, Any],
     target_catalog: str,
-    mar: dict[str, Any] | None = None,
     include_paused: bool = False,
     existing_connections: dict[str, str] | None = None,
     lookup_connection: ConnectionLookup | None = None,
@@ -229,7 +228,7 @@ def build_plan(
 
     reuse = _ReuseContext(existing, lookup_connection)
     items = [
-        _plan_connection(c, target_catalog, mar, reuse, sqlserver_arch, include_lakeflow_only)
+        _plan_connection(c, target_catalog, reuse, sqlserver_arch, include_lakeflow_only)
         for c in connections
     ]
 
@@ -307,7 +306,6 @@ def _describe_type(info: dict[str, Any]) -> str:
 def _plan_connection(
     connection: dict[str, Any],
     target_catalog: str,
-    mar: dict[str, Any] | None,
     reuse: _ReuseContext,
     sqlserver_arch: str = SQLSERVER_ARCH_INTEGRATED,
     include_lakeflow_only: str = LAKEFLOW_ONLY_AUTO,
@@ -359,7 +357,6 @@ def _plan_connection(
             "setup_state": connection.get("status", {}).get("setup_state"),
             "sync_frequency_minutes": connection.get("sync_frequency_minutes"),
             "networking_method": connection.get("networking_method"),
-            "monthly_mar": _mar_for(connection, mar),
         },
         "target": {
             "connection_name": reused_name or to_identifier(service, "conn", connection.get("id")),
@@ -873,18 +870,6 @@ def _availability_warning(
 
 def _see(target: Target, label: str = "See") -> str:
     return f" {label} {target.docs_url}" if target.docs_url else ""
-
-
-def _mar_for(connection: dict[str, Any], mar: dict[str, Any] | None) -> int | None:
-    """Attach MAR to a connection.
-
-    Fivetran's Platform Connector keys MAR by connection *name*, which is the
-    destination schema, not the connection id the REST API returns.
-    """
-    if not mar:
-        return None
-    by_connection = mar.get("by_connection") or {}
-    return by_connection.get(connection.get("destination_schema"))
 
 
 def _collect(items: list[dict[str, Any]], key: str) -> list[dict[str, str]]:

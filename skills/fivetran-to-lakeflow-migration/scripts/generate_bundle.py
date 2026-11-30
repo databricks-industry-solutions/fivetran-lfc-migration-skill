@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 5 - generate a Databricks Asset Bundle from the migration plan.
+"""Stage 3 - generate a Databricks Asset Bundle from the migration plan.
 
     python3 generate_bundle.py -p out/plan.json -o out/bundle --name acme-lfc
 
