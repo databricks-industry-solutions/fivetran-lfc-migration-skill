@@ -231,6 +231,22 @@ class TestEarlierSpend:
         assert "ask how to proceed" in err
         assert path.read_text() == before
 
+    def test_a_write_that_fails_part_way_keeps_every_entry(self, tmp_path, monkeypatch) -> None:
+        path = tmp_path / "fivetran_spend.json"
+        save_spend(path, self._entries())
+        before = path.read_text()
+
+        def fail(self, target):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "replace", fail)
+        code = fivetran_consumption.main(
+            ["review-spend", "--spend", str(path), "--since", self.START.isoformat(), "--clear"]
+        )
+        assert code == 1
+        assert path.read_text() == before
+        assert list(tmp_path.iterdir()) == [path]
+
     def test_no_earlier_spend(self, tmp_path, capsys) -> None:
         code = fivetran_consumption.main(["review-spend", "--spend", str(tmp_path / "none.json")])
         assert code == 0

@@ -62,3 +62,12 @@ def test_no_match_is_an_error_and_writes_nothing(tmp_path, monkeypatch, capsys) 
     assert code == 1
     assert "no connection matched nope; nothing was written" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_one_unmatched_name_stops_before_writing(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fivetran_discover, "build_client", lambda args: FakeClient())
+    out = tmp_path / "inventory.json"
+    argv = ["-o", str(out), "--no-schemas", "--connection", "c_sf", "--connection", "nope"]
+    assert fivetran_discover.main(argv) == 1
+    assert "no connection matched nope; nothing was written" in capsys.readouterr().err
+    assert not out.exists()

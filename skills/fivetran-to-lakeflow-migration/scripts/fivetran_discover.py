@@ -123,9 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     except (FivetranError, SecretError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    if args.connections and not inventory["connections"]:
+    found = {v for c in inventory["connections"] for v in (c["id"], c["destination_schema"])}
+    unmatched = [name for name in args.connections or [] if name not in found]
+    if unmatched:
         print(
-            f"error: no connection matched {', '.join(args.connections)}; nothing was written",
+            f"error: no connection matched {', '.join(unmatched)}; nothing was written",
             file=sys.stderr,
         )
         return 1

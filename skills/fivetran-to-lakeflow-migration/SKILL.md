@@ -236,7 +236,8 @@ and the workspace's own Previews page.
 permission) or fails, say so plainly, name each change that did not happen
 (for example "the October spend entry was not cleared"), and ask how to
 proceed. Never continue, or report, as if it happened. `review-spend --clear`
-exits 1 and says nothing was cleared when it cannot write the file.
+exits 1 and says nothing was cleared when it cannot write the file; it
+replaces the file in one step, so a failed write leaves every entry in place.
 
 **Use only verified CLI flags.** Use the `databricks` flags this skill gives,
 or ones `databricks <command> --help` lists; check `--help` before any other.
@@ -281,7 +282,9 @@ come back without it.
 If discovery prints nothing, or stops without a result or an error, say it did
 not run or did not finish; do not guess a cause. Ask whether to run it again
 or limit it to the connections the customer named (`--connection <id or
-destination schema>`, repeatable). Never narrow the scope without asking.
+destination schema>`, repeatable). Never narrow the scope without asking. If
+any `--connection` value matches no connection, discovery exits 1, names it,
+and writes nothing: report it and ask the customer to correct the list.
 
 **Fivetran MCP path:** use `fivetran_list_groups`, `fivetran_list_connections_in_group`,
 and `fivetran_get_connection_schema_config`, then assemble `inventory.json`

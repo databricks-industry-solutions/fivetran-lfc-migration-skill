@@ -162,8 +162,14 @@ def spend_recorded_before(
 
 
 def save_spend(path: Path, entries: list[dict[str, Any]]) -> None:
+    # Replace the file in one step, so a failed write leaves every earlier entry in place.
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"fivetran_spend": entries}, indent=2) + "\n")
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps({"fivetran_spend": entries}, indent=2) + "\n")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # -- Export rows --------------------------------------------------------------
