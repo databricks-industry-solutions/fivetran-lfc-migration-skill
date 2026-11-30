@@ -8,10 +8,10 @@ Genie Code migrations are organised into four phases. This skill covers the **Da
 
 | Genie Code phase | Skill stages | Gate | Artifact |
 |---|---|---|---|
-| **Assessment** | 1 Discover, 2 Measure, 3 Map, 4 Consumption | **GATE 1** | `inventory.json`, `mar.json`, `fivetran_spend.json`, `plan.json`, consumption export (with consent) |
-| **Conversion** | 5 Generate | **GATE 2** | `bundle/` |
-| **Data Migration** | 6 Deploy (parallel run) | — | live Lakeflow Connect pipelines |
-| **Reconciliation** | 6 Deploy steps 2–5 | — | customer row-count validation |
+| **Assessment** | 1 Discover, 2 Map | **GATE 1** | `inventory.json`, `plan.json` |
+| **Conversion** | 3 Generate | **GATE 2** | `bundle/` |
+| **Data Migration** | 4 Deploy (parallel run) | — | live Lakeflow Connect pipelines |
+| **Reconciliation** | 4 Deploy steps 2–5 | — | customer row-count validation |
 
 The agent **must stop at each gate**, present the assessment or bundle to the customer, and wait for explicit approval before proceeding. See `SKILL.md` § Review gates for what to present at each gate.
 
@@ -68,8 +68,6 @@ export FTLFC_OUT='…'
 
 All stage commands then use `${SCRIPTS}/fivetran_discover.py` and write artifacts under `${FTLFC_OUT}/`.
 
-The consumption export (stage 4, only after the customer agrees at Gate 1) can write straight to a Unity Catalog volume in Genie Code: pass `-o /Volumes/<catalog>/<schema>/<volume>` to `fivetran_consumption.py export`.
-
 ## Fivetran MCP alternative
 
 When the Fivetran MCP is configured (e.g. via Cursor `user-fivetran`), Stage 1 discovery can use MCP read tools instead of `fivetran_discover.py`:
@@ -115,6 +113,3 @@ fixes the ref or the secret.
 | `could not read … secret '…': permission denied` | Stop and ask the owner to grant `READ SECRET` on the secret and `USE CATALOG` / `USE SCHEMA` on its parents (`READ` on a scope) |
 | `scope secret '…' can only be read on Databricks compute` | Run discovery in Genie Code, or switch to Unity Catalog secrets with `--databricks-profile` |
 | `bundle validate` auth error | `databricks auth login --profile <profile>` |
-| MAR stage fails | Platform Connector missing — use `--print-sql` and `--csv`, or skip it and record the customer's spend with `fivetran_consumption.py spend` |
-| No `credits_used` table | Expected on dollar-billed plans; `fivetran_mar.py` skips it and keeps `usage_cost` |
-| Export copy to volume fails | The files stay in `${FTLFC_OUT}`; confirm the volume exists and the user has `WRITE VOLUME` on it |
