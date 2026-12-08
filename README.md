@@ -1,12 +1,10 @@
 # Fivetran to Lakeflow Connect Migration Skill
 
 An agent skill that migrates a customer's ingestion estate from **Fivetran** to
-**Databricks Lakeflow Connect**. It discovers what they run today, records their
-Fivetran consumption and spend for the Databricks account team, maps each
+**Databricks Lakeflow Connect**. It discovers what they run today, maps each
 connector to its Lakeflow equivalent, and generates deployable replacement
-pipelines as a **Databricks Asset Bundle**. The skill does not estimate or
-compare cost: the account team models cost separately from the consumption
-export.
+pipelines as a **Databricks Asset Bundle**. It does not collect billing, usage,
+or spend data, and it does not estimate or compare cost.
 
 Built for **Claude Code** (plugin) and **Genie Code** (agentic orchestration).
 
@@ -34,29 +32,22 @@ Built for **Claude Code** (plugin) and **Genie Code** (agentic orchestration).
 
 ## Overview
 
-The skill runs a six-stage pipeline. Each stage reads the previous stage's
-artifact and writes its own. Artifacts are JSON files on disk — human-readable,
-diffable, and versionable — except the optional consumption export, which is a
-folder of CSV files. Stages 1 through 5 are **read-only** with respect to both
-Fivetran and Databricks. The one exception is the consumption export: written
-only if the customer agrees at Gate 1, to the local output folder by default,
-and copied to a Unity Catalog volume only when they name one.
+The skill runs a four-stage pipeline. Each stage reads the previous stage's
+artifact and writes its own. Artifacts are files on disk — human-readable,
+diffable, and versionable. Stages 1 through 3 are **read-only** with respect to
+both Fivetran and Databricks.
 
 ```
 1.   Discover    ──> inventory.json                (Fivetran API)
-2.   Measure     ──> mar.json                      (Platform Connector MAR and billing)
-                 ──> fivetran_spend.json           (customer-reported spend, optional)
-3.   Map         ──> plan.json                     (connector catalog)
-4.   Consumption ──> Gate 1 summary                (Platform Connector MAR/billing + reported spend)
-                     ▓▓ GATE 1 ▓▓                  human review + export consent
-                 ──> fivetran_consumption_<date>/  (CSV export, only after consent)
-5.   Generate    ──> bundle/                       (Asset Bundle YAML)
+2.   Map         ──> plan.json                     (connector catalog)
+                     ▓▓ GATE 1 ▓▓                  human review
+3.   Generate    ──> bundle/                       (Asset Bundle YAML)
                      ▓▓ GATE 2 ▓▓                  human review
-6.   Deploy      ──> live pipelines                (databricks bundle deploy)
+4.   Deploy      ──> live pipelines                (databricks bundle deploy)
 ```
 
 Two mandatory **review gates** enforce human approval. The agent stops after
-assessment (scope + Fivetran consumption) and again after conversion (generated
+assessment (migration scope) and again after conversion (generated
 bundle). Neither gate can be skipped.
 
 ---
@@ -68,8 +59,7 @@ bundle). Neither gate can be skipped.
 | Python | >= 3.10 | All scripts |
 | PyYAML | >= 6.0.1 | Bundle YAML emission (only runtime dependency) |
 | Fivetran API key + secret | — | Stage 1 discovery (Account Settings > API Config) |
-| Databricks CLI | >= 0.200 | Stage 2 MAR queries, stage 4 export to a volume, stage 6 deploy |
-| Databricks SQL warehouse | — | Stage 2 and stage 4 cloud/region lookup (optional; CSV, `--print-sql`, and `--cloud`/`--region` paths exist) |
+| Databricks CLI | >= 0.200 | Unity Catalog secret reads off Databricks compute, stage 4 deploy |
 
 Optional for development:
 
@@ -155,9 +145,8 @@ export FIVETRAN_API_SECRET=<your-api-secret>
 
 #### 4. (Optional) Configure Databricks CLI
 
-Required for stage 2 (Databricks path), the stage 4 export's
-cloud/region lookup and volume copy, and stage 6. If the CLI is already configured, no extra
-setup is needed. Otherwise:
+Required to read Unity Catalog secrets from a laptop and for stage 4. If the
+CLI is already configured, no extra setup is needed. Otherwise:
 
 ```bash
 databricks auth login --profile <profile-name>
@@ -184,8 +173,6 @@ Upload the **entire** skill folder: `SKILL.md`, `requirements.txt`,
 - Genie Code **Agent mode** enabled
 - Permission to write under `.assistant/skills/` (user folder or workspace folder)
 - Fivetran **Account Settings > API Config** key + secret (read-only; Standard plan or above), stored by the customer as **Unity Catalog secrets** or in a **workspace secret scope** (see step 3)
-- A SQL warehouse the user can query, if MAR lives in Databricks (stage 2)
-- `WRITE VOLUME` on a Unity Catalog volume, if the customer wants the consumption export saved there
 
 #### 2. Install the skill folder
 
@@ -276,14 +263,14 @@ description looks stale).
 5. Stop at **GATE 1** (assessment) and **GATE 2** (generated bundle). Do not
    deploy until the customer explicitly approves.
 
-Artifacts (`inventory.json`, `mar.json`, `plan.json`, `bundle/`) are written
+Artifacts (`inventory.json`, `plan.json`, `bundle/`) are written
 under the preflight output directory in the workspace. They are customer data
 — keep them out of shared Git until secrets are confirmed redacted.
 
-**Compute note:** stage 6 (`databricks bundle deploy`) needs the Databricks
+**Compute note:** stage 4 (`databricks bundle deploy`) needs the Databricks
 CLI on PATH. Serverless Genie Code often does **not** ship the CLI. For a
 fully in-workspace run, attach Agent mode to a **classic cluster** that has
-the CLI, or run only stages 1–5 in Genie Code and deploy the bundle from a
+the CLI, or run only stages 1–3 in Genie Code and deploy the bundle from a
 laptop or job that already has the CLI.
 
 More runtime detail: [`references/genie-code.md`](skills/fivetran-to-lakeflow-migration/references/genie-code.md).
@@ -305,37 +292,20 @@ python3 $S/fivetran_discover.py --secret-store uc \
   --api-key-ref main.fivetran.api_key --api-secret-ref main.fivetran.api_secret \
   --databricks-profile <profile-name> -o out/inventory.json
 
-# Stage 2: Collect Fivetran MAR and billing from the Platform Connector
-python3 $S/fivetran_mar.py --warehouse-id <id> --profile <profile> \
-  -o out/mar.json
-# or: python3 $S/fivetran_mar.py --print-sql   (any warehouse)
-# or: python3 $S/fivetran_mar.py --csv export.csv -o out/mar.json
-# Optional: record the Fivetran spend the customer shares, as given
-python3 $S/fivetran_consumption.py spend --month 2026-09 --monthly-usd 12000 \
-  --basis invoice -o out/fivetran_spend.json
-
-# Stage 3: Map connectors to Lakeflow Connect
+# Stage 2: Map connectors to Lakeflow Connect
 python3 $S/plan_migration.py -i out/inventory.json -c <dest_catalog> \
-  --mar out/mar.json -o out/plan.json
+  -o out/plan.json
 
-# Stage 4: Summarise recorded Fivetran consumption and spend (writes nothing)
-python3 $S/fivetran_consumption.py summary -p out/plan.json --mar out/mar.json \
-  --spend out/fivetran_spend.json
+# ──── GATE 1: Review assessment and confirm migration scope ────
 
-# ──── GATE 1: Review assessment; ask whether to save the consumption export ────
-
-# Only if the customer agrees: CSV export for the Databricks account team
-python3 $S/fivetran_consumption.py export -p out/plan.json --mar out/mar.json \
-  --spend out/fivetran_spend.json --warehouse-id <id> --profile <profile> -o out
-
-# Stage 5: Generate Databricks Asset Bundle
+# Stage 3: Generate Databricks Asset Bundle
 python3 $S/generate_bundle.py -p out/plan.json -o out/bundle \
   --name <customer>-lfc --host https://<workspace>.cloud.databricks.com \
   --databricks-profile <profile>   # optional: --dev-catalog <catalog>
 
 # ──── GATE 2: Review bundle before deploying ────
 
-# Stage 6: Deploy
+# Stage 4: Deploy
 cd out/bundle
 ./scripts/create_connections.sh <profile>
 databricks bundle validate --strict -t dev
@@ -356,17 +326,7 @@ connectors read primary keys from the source, so planning does not need it.
 `--connection <id or destination schema>` (repeatable) limits discovery to the
 connections the customer named.
 
-### Stage 2: Measure
-
-Reads MAR (Monthly Active Rows) per table, plus Fivetran's billed `usage_cost`
-and (on credit-based plans) `credits_used`, from the Fivetran Platform Connector
-tables. Supports direct Databricks, Snowflake, BigQuery, and Redshift queries,
-CSV import, or SQL print for other warehouses. Without the Platform Connector,
-the spend the customer shares is recorded as given in `fivetran_spend.json`.
-`fivetran_consumption.py review-spend` lists spend an earlier session recorded
-so the customer can keep or clear it (`--clear`) before Gate 1.
-
-### Stage 3: Map
+### Stage 2: Map
 
 Maps each Fivetran connector to a Lakeflow Connect target using a catalog of 70+
 service IDs. Classifies every connection by effort level (low / medium / high /
@@ -381,15 +341,7 @@ when the connector offers 10 or fewer tables; for longer lists (HubSpot,
 Workday HCM) they are listed as not included. `--include-lakeflow-only all`
 adds them, and `none` drops them everywhere.
 
-### Stage 4: Consumption
-
-Prints the recorded Fivetran consumption and spend for Gate 1. If the customer
-agrees, writes a CSV export for their Databricks account team:
-`connections.csv` (one row per connection with `source_type`, `num_rows` per run, `num_flows`, `cloud`,
-`region`), `fivetran_billing.csv`, `mar_by_table.csv`, and a `README.txt`. The
-skill never prices Lakeflow Connect, compares costs, or states a saving.
-
-### Stage 5: Generate
+### Stage 3: Generate
 
 Emits a Databricks Asset Bundle with ingestion pipelines, gateway pipelines
 (for CDC sources), companion jobs, and a UC connection creation script. The
@@ -412,7 +364,7 @@ if the dev catalog does not exist, dev uses the target catalog) and stages in
 and with `--databricks-profile` the bundle README lists destination tables that
 already exist and are owned by another pipeline, with that pipeline's bundle.
 
-### Stage 6: Deploy
+### Stage 4: Deploy
 
 Validates and deploys the bundle to `dev`; running it is a separate approval.
 Generated jobs leave `pause_status` unset, so development mode pauses dev
@@ -426,15 +378,13 @@ before pausing Fivetran.
 
 ## Review Gates
 
-### Gate 1 — Assessment Review (after stages 1–4)
+### Gate 1 — Assessment Review (after stages 1–2)
 
 The agent presents: estate summary, effort breakdown, blockers, warnings,
-recorded Fivetran consumption and spend, and a migration recommendation. The
-customer may narrow scope or name existing UC connections to reuse
-(`--use-connection`). The agent also asks whether to save the consumption
-export, and writes it only after a yes.
+table pairing, and a migration recommendation. The customer may narrow scope
+or name existing UC connections to reuse (`--use-connection`).
 
-### Gate 2 — Conversion Review (after stage 5)
+### Gate 2 — Conversion Review (after stage 3)
 
 The agent presents: bundle contents, excluded connections, manual steps
 (browser-OAuth connections listed under "Manual connections" in the bundle
@@ -469,27 +419,21 @@ fivetran-lfc-migration-skill/
 │   │   └── bundles.md               # Bundle YAML patterns and commands
 │   ├── scripts/
 │   │   ├── fivetran_discover.py     # Stage 1: Discovery
-│   │   ├── fivetran_mar.py          # Stage 2: MAR and billing collection
-│   │   ├── plan_migration.py        # Stage 3: Migration planning
-│   │   ├── fivetran_consumption.py  # Stages 2 and 4: spend, summary, export
-│   │   ├── generate_bundle.py       # Stage 5: Bundle generation
+│   │   ├── plan_migration.py        # Stage 2: Migration planning
+│   │   ├── generate_bundle.py       # Stage 3: Bundle generation
 │   │   ├── preflight.py             # Genie Code environment setup
 │   │   └── ftlfc/                   # Shared library
 │   │       ├── __init__.py
 │   │       ├── fivetran.py          # Read-only Fivetran REST client
 │   │       ├── inventory.py         # Inventory normalization
-│   │       ├── mar.py               # MAR and billing collection
 │   │       ├── catalog.py           # Connector mapping catalog (70+ entries)
 │   │       ├── mapping.py           # Migration plan builder
-│   │       ├── consumption.py       # Spend record and consumption export
 │   │       └── bundle.py            # Asset Bundle emitter
 │   └── fixtures/
 │       └── inventory.sample.json    # Sample data for offline testing
 ├── tests/
 │   ├── test_fivetran.py
-│   ├── test_mar.py
 │   ├── test_mapping.py
-│   ├── test_consumption.py
 │   ├── test_bundle.py
 │   ├── test_bundle_schema.py
 │   └── test_preflight.py
@@ -509,7 +453,7 @@ This skill maps to the Genie Code migration framework:
 
 | Genie Code Phase | Skill Stages | Gate | Artifacts |
 |---|---|---|---|
-| **Assessment** | Discover, Measure, Map, Consumption | **GATE 1** | `inventory.json`, `mar.json`, `fivetran_spend.json`, `plan.json`, consumption export (with consent) |
+| **Assessment** | Discover, Map | **GATE 1** | `inventory.json`, `plan.json` |
 | **Conversion** | Generate | **GATE 2** | `bundle/` |
 | **Data Migration** | Deploy (parallel run) | — | live pipelines |
 | **Reconciliation** | Deploy cutover | — | row-count validation |
@@ -531,12 +475,10 @@ python3 $S/plan_migration.py \
   -i skills/fivetran-to-lakeflow-migration/fixtures/inventory.sample.json \
   -c main_prod -o out/plan.json
 
-python3 $S/fivetran_consumption.py summary -p out/plan.json
-
 python3 $S/generate_bundle.py -p out/plan.json -o out/bundle --name demo-lfc
 ```
 
-This exercises stages 3 through 5 end-to-end with realistic fixture data.
+This exercises stages 2 and 3 end-to-end with realistic fixture data.
 
 ---
 
@@ -550,8 +492,8 @@ python3 -m pytest tests/ -q
 ```
 
 The tests cover inventory normalization, connector catalog resolution, plan
-generation, MAR and billing loading, the consumption export, bundle emission,
-and DAB schema validation.
+generation, bundle emission, DAB schema validation, and a guard that fails if
+cost comparison or billing collection comes back.
 
 ### Lint and format
 
@@ -574,10 +516,6 @@ the Databricks Asset Bundle JSON schema from `databricks bundle schema`
 never calls `POST /schemas/reload`, which can alter which tables a customer has
 selected.
 
-**Credentials are needed from two places.** The Fivetran REST API gives complete
-topology but exposes no usage data. MAR and billing live only in the Platform
-Connector tables inside the customer's destination warehouse.
-
 **Support is three independent questions, not one flag.** Whether a managed
 connector exists, whether its UC connection can be created without a browser,
 and whether the source system's prerequisites can be scripted. These three
@@ -587,11 +525,9 @@ bundle but always comes with another path (a Lakeflow Community Connector, Auto
 Loader, or federation); browser-OAuth-only connectors are `high` and still get
 a pipeline and job.
 
-**The skill records cost; it does not estimate it.** It captures Fivetran MAR,
-billed amounts, and any spend the customer shares, exactly as given, and exports
-them with each connection's source type, table count, and volume. The Databricks
-account team runs any cost modelling outside the skill. The export is written
-only after the customer agrees to it.
+**The skill stays out of cost and billing.** It does not collect Fivetran MAR,
+billing, or spend, does not price Lakeflow Connect, and does not compare the
+two. Commercial questions go to the Databricks account team.
 
 **Inventory files are customer data.** Secret-looking config values are redacted
 before anything is written. `out/` is gitignored. Connect Card tokens are
@@ -604,7 +540,7 @@ credentials and are never captured.
 Detailed API references live alongside the skill and are loaded on demand:
 
 - [`fivetran-api.md`](skills/fivetran-to-lakeflow-migration/references/fivetran-api.md)
-  — Fivetran endpoints, response shapes, rate limits, Platform Connector MAR and billing tables
+  — Fivetran endpoints, response shapes, and rate limits
 - [`lakeflow-connect-api.md`](skills/fivetran-to-lakeflow-migration/references/lakeflow-connect-api.md)
   — Connection types, auth modes, `ingestion_definition`, gateways, scheduling
 - [`connector-coverage.md`](skills/fivetran-to-lakeflow-migration/references/connector-coverage.md)

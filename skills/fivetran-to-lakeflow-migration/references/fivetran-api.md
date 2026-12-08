@@ -216,7 +216,7 @@ Three constraints [confirmed]:
 | `schema_change_handling` | `ALLOW_ALL` \| `ALLOW_COLUMNS` \| `BLOCK_ALL`. Maps onto Lakeflow schema-evolution policy. |
 | `sync_mode` (table) | `SOFT_DELETE` \| `HISTORY` \| `LIVE`. Present **only** if the connector supports switching modes — absence is not a value. `HISTORY` is Fivetran's SCD type 2 and maps to `SCD_TYPE_2`. |
 | `hashed` (column) | Column is hashed on write. A compliance requirement that must carry across, not silently drop. |
-| `is_primary_key` (column) | Also the unit of MAR billing. |
+| `is_primary_key` (column) | Whether the column is part of the table's primary key. |
 | `enabled_patch_settings.reason_code` | Why `enabled` is locked. Tables: `SYSTEM_TABLE` \| `DELETED` \| `OTHER`. Columns: `SYSTEM_COLUMN` \| `DELETED` \| `OTHER`. **The two enums differ despite the shared field name.** |
 
 Connector quirks: for Salesforce, Salesforce Sandbox, and NetSuite SuiteAnalytics the `schemas`
@@ -258,108 +258,7 @@ Fivetran-proprietary and must be rebuilt; flag them as migration scope.
 
 ---
 
-## 4. MAR and billing: not available over REST
-
-**Verdict: no REST endpoint exposes MAR, usage, cost, or credits** [confirmed]. Nine candidate
-paths (`/v1/usage`, `/v1/billing`, `/v1/account/usage`, `/v1/consumption`, `/v1/credits`,
-`/v1/mar`, `/v1/account/mar`, `/v1/metadata/mar`, `/v1/metadata/usage`) all return `404`,
-against a control where `/v1/account/info` returns `401`. The API resource index lists no
-usage, billing, or MAR resource.
-
-So volume and billed amounts must come from the **Fivetran Platform Connector** tables inside
-the customer's own destination warehouse. This is a hard dependency the skill must plan for:
-full topology from REST, but volume and billing only with warehouse access. The skill records
-these figures for the Databricks account team; it never prices them or compares them with
-Lakeflow Connect.
-
-### Schema name
-
-**`fivetran_metadata`** for auto-created Platform connections. `fivetran_log` is the historical
-name, still present in older accounts and most community tooling. **Probe for both.** Default
-sync frequency is 24h, so figures can be a day stale.
-
-### Tables that matter
-
-`INCREMENTAL_MAR` — daily MAR per connection, schema, and table. The core sizing table.
-
-| Column | Notes |
-|---|---|
-| `destination_id`, `connection_name`, `schema_name`, `table_name` | Composite PK |
-| `measured_date` | DATE — **daily grain despite the table name** |
-| `sync_type` | `HISTORICAL` \| `INCREMENTAL` \| `UNKNOWN` |
-| `free_type` | Billing category — also part of the PK |
-| `incremental_rows` | BIGINT, count of new distinct primary keys synced |
-
-> **`free_type` is part of the primary key.** The same table on the same day appears as
-> multiple rows, one per billing category. Summing without `WHERE free_type = 'PAID'`
-> conflates billable and non-billable volume. The skill selects `free_type` and reports paid
-> and total MAR separately.
-
-Full `free_type` enum: `PAID`, `INITIAL_SYNC`, `CONNECTOR_TRIAL`, `ACCOUNT_TRIAL`,
-`TABLE_TRIAL`, `NON_CBP_ACCOUNT`, `FREE_RESYNC`, `PROMOTION`, `SYSTEM`, `PRIVATE_PREVIEW`,
-`FREE_DBT`, `FREE_PLAN`, `CAP_PROMOTION`, `LDP_LIMITED_RESYNC`, `REFUND`,
-`TRANSFORMATION_TRIAL`, `ACTIVATION_TRIAL`, `FREE_ACTIVATION`.
-
-Other tables:
-
-| Table | Contents |
-|---|---|
-| `USAGE_COST` | Monthly dollars per destination: `measured_month` (`YYYY-MM`), `group_id`, `amount` |
-| `CREDITS_USED` | Monthly credits, credit-billed plans only: `measured_month` (`YYYY-MM`), `group_id`, `credits_consumed`. The table does not exist on dollar-billed accounts |
-| `TRANSFORMATION_RUNS` | `model_runs` per job per day, with `free_type` and `project_type` |
-| `SOURCE_TABLE` | Metadata for **every table ever synced, including disabled ones** — historical scope the REST API cannot give you |
-| `TABLE_LINEAGE`, `COLUMN_LINEAGE` | Column-level lineage; the cheapest way to size downstream blast radius before cutover |
-| `CONNECTION`, `DESTINATION`, `CONNECTOR_TYPE` | Inventory cross-check |
-
-An account is billed on one basis or the other, so usually only one of `USAGE_COST` and
-`CREDITS_USED` is populated. Query each on its own, so a missing `CREDITS_USED` does not fail
-the other. `connector_name`/`connector_id` are deprecated in favour of
-`connection_name`/`connection_id`; older installs still have only `connector_name`, so
-`fivetran_mar.py` retries with it. **`ACTIVE_VOLUME` does not exist** — the nearest
-thing is `fivetran_platform__usage_history`, a derived model from Fivetran's dbt package.
-
-### Reference query
-
-```sql
-SELECT destination_id, connection_name, schema_name, table_name, free_type,
-       date_trunc('month', measured_date) AS measured_month,
-       SUM(incremental_rows) AS mar
-FROM fivetran_metadata.incremental_mar
-WHERE measured_date >= date_trunc('month', current_date - INTERVAL '6 months')
-GROUP BY 1, 2, 3, 4, 5, 6
-ORDER BY measured_month, mar DESC;
-```
-
-`python3 fivetran_mar.py --print-sql` prints the exact queries, including `USAGE_COST` and
-`CREDITS_USED`.
-
-### If the Platform Connector is unavailable
-
-All remaining options are manual: the Billing & Usage page in the Fivetran dashboard or the
-customer's contract/invoice. None is automatable; record what the customer shares with
-`fivetran_consumption.py spend`. Detect whether the
-customer already runs Fivetran's [Platform Connector dbt package](https://fivetran.com/docs/transformations/data-models/fivetran-platform-connector-data-model)
-(`fivetran_platform__usage_history`, `__mar_table_history`) — if so, the analysis is much easier.
-
----
-
-## 5. How MAR is counted
-
-MAR is the count of **distinct primary keys** synced per month, counted separately per account,
-destination, connection, and table. Fivetran generates a synthetic hashed key when no primary
-key exists.
-
-The defining property: **a row counts once per month regardless of how many times it changes.**
-Update the same row 30 times and it is 1 MAR. So MAR divided by runs per month (the
-`num_rows` column in the consumption export) is a floor on the rows each run moves, not an
-average.
-
-Counted: inserts, updates, and deletes (deletes began counting 2026-01-01). Not counted:
-unchanged rows retrieved during re-syncs, and initial syncs.
-
----
-
-## 6. Rate limits and errors
+## 4. Rate limits and errors
 
 | Limit | Trial | Paid plans |
 |---|---|---|
@@ -390,7 +289,7 @@ Note `NotFound_Connector` retains the old naming.
 
 ---
 
-## 7. Discovery sequence
+## 5. Discovery sequence
 
 Ordered to fail fast on auth and defer the rate-limited calls.
 
@@ -403,14 +302,11 @@ Ordered to fail fast on auth and defer the rate-limited calls.
 7. `GET /v1/connections/{id}/schemas` per connection — selection tree and `sync_mode`.
 8. Per-table columns, **only** where `supports_columns_config` is true and column fidelity
    matters. Watch `X-Rate-Limit-Remaining`; this is where `429` happens.
-9. If warehouse access exists, query `fivetran_metadata` (falling back to `fivetran_log`).
-
-Steps 1–7 are cheap and safe. Step 8 is rate-limited. Step 9 needs credentials the Fivetran
-API cannot provide — plan for that dependency up front.
+Steps 1–7 are cheap and safe. Step 8 is rate-limited.
 
 ---
 
-## 8. Known gaps
+## 6. Known gaps
 
 - **No OpenAPI spec is reachable.** `fivetran.com/docs/rest-api/openapi-definition` and the
   usual `openapi.json` paths all 404. Every schema here comes from the rendered HTML reference.
@@ -435,5 +331,3 @@ API cannot provide — plan for that dependency up front.
 - [Connection schema config](https://fivetran.com/docs/rest-api/api-reference/connection-schema)
 - [Connector metadata](https://fivetran.com/docs/rest-api/api-reference/connector-metadata)
 - [Rate limiting](https://fivetran.com/docs/rest-api/getting-started/rate-limiting)
-- [Platform Connector table reference](https://fivetran.com/docs/logs/fivetran-platform/table-reference)
-- [Monthly Active Rows](https://fivetran.com/docs/core-concepts/usage-based-pricing)

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Stage 3 - map the Fivetran inventory onto Lakeflow Connect.
+"""Stage 2 - map the Fivetran inventory onto Lakeflow Connect.
 
 Produces the migration plan: the target shape for every connection, what must
 happen before it can be built, and every reason the migration might not be
 faithful.
 
     python3 plan_migration.py -i out/inventory.json -c main_prod -o out/plan.json
-    python3 plan_migration.py -i out/inventory.json -c main_prod --mar out/mar.json
 """
 
 from __future__ import annotations
@@ -33,7 +32,6 @@ from ftlfc.workspace import WorkspaceError, cli_connection_lookup
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-i", "--inventory", type=Path, default=Path("out/inventory.json"))
-    parser.add_argument("--mar", type=Path, help="MAR JSON from fivetran_mar.py")
     parser.add_argument("-c", "--catalog", required=True, help="destination Unity Catalog catalog")
     parser.add_argument(
         "--include-paused",
@@ -96,13 +94,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     inventory = json.loads(args.inventory.read_text())
-    mar = None
-    if args.mar:
-        if not args.mar.exists():
-            print(f"error: {args.mar} not found", file=sys.stderr)
-            return 1
-        mar = json.loads(args.mar.read_text()).get("mar")
-
     lookup = (
         cli_connection_lookup(args.databricks_profile)
         if args.databricks_profile and existing
@@ -112,7 +103,6 @@ def main(argv: list[str] | None = None) -> int:
         plan = build_plan(
             inventory,
             target_catalog=args.catalog,
-            mar=mar,
             include_paused=args.include_paused,
             existing_connections=existing,
             lookup_connection=lookup,

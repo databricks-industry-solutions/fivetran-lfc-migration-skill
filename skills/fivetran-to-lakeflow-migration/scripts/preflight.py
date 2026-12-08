@@ -155,9 +155,7 @@ def build_result(
         "checks": checks,
         "stages": {
             "discover": {"needs": ["fivetran_credentials"], "optional": []},
-            "measure": {"needs": ["databricks_cli"], "optional": ["fivetran_credentials"]},
             "map": {"needs": [], "optional": []},
-            "consumption": {"needs": [], "optional": ["databricks_cli"]},
             "generate": {"needs": [], "optional": []},
             "deploy": {"needs": ["databricks_cli"], "optional": []},
         },
@@ -191,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="working directory for stage artifacts (default: <skill>/out)",
     )
-    parser.add_argument("--profile", help="Databricks CLI profile for stage 2/6 checks")
+    parser.add_argument("--profile", help="Databricks CLI profile for the secret and deploy checks")
     parser.add_argument(
         "--install-deps",
         action="store_true",
