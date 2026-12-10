@@ -18,15 +18,20 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ftlfc.bundle import (
     DEV_SCHEMA_SUFFIX,
     build_bundle,
+    bundle_roots,
     dev_catalog_for,
     is_pipeline_name_for,
     migratable_keys,
     rename_pipeline_keys,
+    root_config,
+    workspace_relative,
 )
 from ftlfc.workspace import (
     WorkspaceError,
@@ -37,6 +42,8 @@ from ftlfc.workspace import (
     cli_table_list,
     cli_workspace_path_lookup,
 )
+
+DEFAULT_BUNDLE_NAME = "lakeflow-ingestion"
 
 
 def existing_bundle_files(output: Path) -> list[str]:
@@ -50,20 +57,37 @@ def existing_bundle_files(output: Path) -> list[str]:
     return [p.relative_to(output).as_posix() for p in found]
 
 
+def read_existing_root(output: Path) -> dict | None:
+    """The parsed ``databricks.yml`` in ``output``, or None when there is none.
+    Raises ValueError when it cannot be read or names no bundle."""
+    path = output / "databricks.yml"
+    if not path.is_file():
+        return None
+    try:
+        root = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path} is not valid YAML: {exc}") from exc
+    name = ((root or {}).get("bundle") or {}).get("name") if isinstance(root, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"{path} has no bundle.name")
+    return root
+
+
 def find_name_clashes(
     keys: list[str],
-    bundle_name: str,
+    roots: list[str],
     search: Callable[[str], list[dict]],
     get: Callable[[str], dict | None],
 ) -> dict[str, str]:
     """Map each key whose pipeline name another bundle or person already uses to a
-    suffixed key nobody uses. A pipeline deployed from a bundle of this name is
-    this bundle's own and not a clash."""
+    suffixed key nobody uses. A pipeline deployed under one of this bundle's
+    ``roots`` (see ``bundle_roots``) is its own and not a clash; one under another
+    user's ``.bundle`` folder is a clash even when the bundle name matches."""
 
     def clashes(key: str) -> bool:
         return any(
             is_pipeline_name_for(pipeline.get("name", ""), key)
-            and _owner_bundle(get(pipeline["pipeline_id"])) != bundle_name
+            and not _is_own(get(pipeline["pipeline_id"]), roots)
             for pipeline in search(f"lfc-{key}-")
         )
 
@@ -83,23 +107,31 @@ def find_name_clashes(
     return renames
 
 
+def _metadata_path(pipeline: dict | None) -> str:
+    spec = (pipeline or {}).get("spec") or {}
+    return (spec.get("deployment") or {}).get("metadata_file_path") or ""
+
+
 def _owner_bundle(pipeline: dict | None) -> str | None:
     """The bundle a pipeline was deployed from, from its deployment metadata path."""
-    spec = (pipeline or {}).get("spec") or {}
-    path = (spec.get("deployment") or {}).get("metadata_file_path", "")
-    match = re.search(r"/\.bundle/([^/]+)/", path)
+    match = re.search(r"/\.bundle/([^/]+)/", _metadata_path(pipeline))
     return match.group(1) if match else None
+
+
+def _is_own(pipeline: dict | None, roots: list[str]) -> bool:
+    path = workspace_relative(_metadata_path(pipeline))
+    return bool(path) and any(path.startswith(root) for root in roots)
 
 
 def find_table_conflicts(
     plan: dict,
     dev_catalog: str,
-    bundle_name: str,
+    roots: list[str],
     list_tables: Callable[[str, str], list[dict]],
     get: Callable[[str], dict | None],
 ) -> list[dict[str, str]]:
     """Destination tables that already exist, per target, and do not belong to the
-    pipeline this bundle deploys for them."""
+    pipeline this bundle deploys for them (deployed under one of ``roots``)."""
     targets = [
         ("dev", dev_catalog, DEV_SCHEMA_SUFFIX),
         ("prod", plan["target_catalog"], ""),
@@ -120,7 +152,7 @@ def find_table_conflicts(
                 owner_id = table.get("pipeline_id")
                 pipeline = get(owner_id) if owner_id else None
                 bundle = _owner_bundle(pipeline)
-                if bundle == bundle_name and is_pipeline_name_for(
+                if _is_own(pipeline, roots) and is_pipeline_name_for(
                     (pipeline or {}).get("name", ""), item["target"]["pipeline_name"]
                 ):
                     continue
@@ -135,11 +167,26 @@ def find_table_conflicts(
     return conflicts
 
 
-def check_tables(plan: dict, dev_catalog: str, bundle_name: str, profile: str) -> list[dict]:
+def own_roots(root: dict, profile: str) -> list[str] | None:
+    """This bundle's root paths for the profile's user, or None (with a warning)
+    when the user cannot be looked up."""
+    try:
+        user = cli_current_user(profile)
+    except WorkspaceError as exc:
+        print(
+            "  warning: could not look up the current user, so pipeline names and "
+            f"destination tables were not checked: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    return bundle_roots(root, user)
+
+
+def check_tables(plan: dict, dev_catalog: str, roots: list[str], profile: str) -> list[dict]:
     """Warn about destination tables something else owns; never fails."""
     try:
         conflicts = find_table_conflicts(
-            plan, dev_catalog, bundle_name, cli_table_list(profile), cli_pipeline_lookup(profile)
+            plan, dev_catalog, roots, cli_table_list(profile), cli_pipeline_lookup(profile)
         )
     except WorkspaceError as exc:
         print(f"  warning: could not check destination tables: {exc}", file=sys.stderr)
@@ -173,13 +220,13 @@ def check_bundle_state(bundle_name: str, profile: str) -> None:
         )
 
 
-def check_pipeline_names(plan: dict, bundle_name: str, profile: str) -> dict[str, str]:
+def check_pipeline_names(plan: dict, roots: list[str], profile: str) -> dict[str, str]:
     """Suffix keys whose pipeline names are already taken; warns and renames
     nothing when the workspace cannot be queried."""
     try:
         renames = find_name_clashes(
             migratable_keys(plan),
-            bundle_name,
+            roots,
             cli_pipeline_search(profile),
             cli_pipeline_lookup(profile),
         )
@@ -234,7 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-p", "--plan", type=Path, default=Path("out/plan.json"))
     parser.add_argument("-o", "--output", type=Path, default=Path("out/bundle"))
-    parser.add_argument("--name", default="lakeflow-ingestion", help="bundle name")
+    parser.add_argument(
+        "--name",
+        help=f"bundle name (default: {DEFAULT_BUNDLE_NAME}); ignored with "
+        "--keep-existing-resources, which keeps the existing databricks.yml's name",
+    )
     parser.add_argument("--host", help="Databricks workspace URL for both targets")
     parser.add_argument("--email", help="address for pipeline and job failure notifications")
     parser.add_argument(
@@ -252,8 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--keep-existing-resources",
         action="store_true",
-        help="with --force, keep resource files already in the output directory that this "
-        "plan does not generate; they deploy with the bundle",
+        help="with --force, extend the bundle already in the output directory: keep its "
+        "bundle.name and workspace settings, and keep resource files this plan does not "
+        "generate; they deploy with the bundle",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -280,24 +332,47 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    existing_root = None
+    if args.keep_existing_resources:
+        try:
+            existing_root = read_existing_root(args.output)
+        except ValueError as exc:
+            print(f"error: {exc}; cannot extend this bundle.", file=sys.stderr)
+            return 1
+    bundle_name = args.name or DEFAULT_BUNDLE_NAME
+    if existing_root:
+        bundle_name = existing_root["bundle"]["name"]
+        if args.name and args.name != bundle_name:
+            print(
+                f"  note: extending the bundle in {args.output}, so it keeps its name "
+                f"'{bundle_name}' and workspace settings; --name '{args.name}' is ignored",
+                file=sys.stderr,
+            )
+
     dev_catalog = dev_catalog_for(plan, args.dev_catalog)
     catalog_exists: dict[str, bool | None] = {}
     renamed_keys: dict[str, str] = {}
     table_conflicts: list[dict[str, str]] = []
     if args.databricks_profile:
+        profile = args.databricks_profile
         catalog_exists = check_catalogs(
-            [dev_catalog, plan["target_catalog"]], cli_catalog_lookup(args.databricks_profile)
+            [dev_catalog, plan["target_catalog"]], cli_catalog_lookup(profile)
         )
         dev_catalog = fall_back_dev_catalog(dev_catalog, plan["target_catalog"], catalog_exists)
-        renamed_keys = check_pipeline_names(plan, args.name, args.databricks_profile)
-        plan = rename_pipeline_keys(plan, renamed_keys)
-        check_bundle_state(args.name, args.databricks_profile)
-        table_conflicts = check_tables(plan, dev_catalog, args.name, args.databricks_profile)
+        roots = own_roots(
+            root_config(plan, bundle_name, args.host, dev_catalog, existing_root), profile
+        )
+        if roots is not None:
+            renamed_keys = check_pipeline_names(plan, roots, profile)
+            plan = rename_pipeline_keys(plan, renamed_keys)
+            table_conflicts = check_tables(plan, dev_catalog, roots, profile)
+        if existing_root is None:
+            check_bundle_state(bundle_name, profile)
 
     def build(kept: list[str]) -> dict[str, str]:
         return build_bundle(
             plan,
-            bundle_name=args.name,
+            bundle_name=bundle_name,
             host=args.host,
             notification_email=args.email,
             dev_catalog=dev_catalog,
@@ -305,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             renamed_keys=renamed_keys,
             kept_resources=kept,
             table_conflicts=table_conflicts,
+            existing_root=existing_root,
         )
 
     files = build([])

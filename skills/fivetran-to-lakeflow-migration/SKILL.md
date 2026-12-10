@@ -149,7 +149,8 @@ Present the generated bundle for review before any deployment:
    in `create_connections.sh`), which source systems need admin setup.
 5. **Schedule mapping** — Fivetran sync frequencies and their Quartz cron
    equivalents.
-6. **Bundle folder and names** — the output folder and bundle name, any
+6. **Bundle folder and names** — the output folder and bundle name (kept
+   from the existing `databricks.yml` when extending), any
    resource files that were already in the folder and will deploy with the
    bundle (`--keep-existing-resources`), and any pipeline keys the generator
    suffixed because another bundle already uses the name.
@@ -261,7 +262,9 @@ come back without it.
 If discovery prints nothing, or stops without a result or an error, say it did
 not run or did not finish; do not guess a cause. Ask whether to run it again
 or limit it to the connections the customer named (`--connection <id or
-destination schema>`, repeatable). Never narrow the scope without asking. If
+destination schema>`, repeatable). Never narrow the scope without asking. A
+narrowed run overwrites `inventory.json`, so the plan then covers only those
+connections: tell the customer before running it and in the summary. If
 any `--connection` value matches no connection, discovery exits 1, names it,
 and writes nothing: report it and ask the customer to correct the list.
 
@@ -413,12 +416,20 @@ holds resource files this plan does not generate, since `include:
 resources/*.yml` would deploy them; show them to the customer and use a new
 folder unless they choose `--keep-existing-resources`. Deploy only the
 connections approved at Gate 1, plus resources the customer chose to keep.
+`--keep-existing-resources` extends that bundle: the generator keeps its
+`bundle.name` and `workspace` settings from the existing `databricks.yml` and
+ignores `--name`, so add no suffix. Suffix the name only for a new folder.
 
 With `--databricks-profile`, the generator also lists pipelines named like each
 `lfc-<key>-` (`databricks pipelines list-pipelines --filter`) and reads each
 match's `spec.deployment.metadata_file_path` (`databricks pipelines get`). A
-pipeline that this bundle did not deploy is a clash: the key gets a suffix
-(`<key>_2`), and the bundle README lists the rename. Never run `databricks
+match under none of this bundle's roots is a clash, including a pipeline under
+another user's `.bundle/<name>/` folder. A root is each target's effective
+`workspace.root_path` with `${bundle.name}`, `${bundle.target}`, and
+`${workspace.current_user.userName}` filled in, or
+`/Workspace/Users/<me>/.bundle/<bundle_name>/` where a target sets none. A
+clashing key gets a suffix (`<key>_2`), and the bundle README lists the rename.
+The same roots decide which destination tables this bundle already owns. Never run `databricks
 bundle deployment bind`, set `allow_duplicate_names`, or run another bundle's
 pipeline in place of this one. If a deploy still fails because a pipeline name
 is already used, regenerate with `--databricks-profile` and present Gate 2

@@ -137,6 +137,13 @@ def main(argv: list[str] | None = None) -> int:
     destination.write_text(json.dumps(inventory, indent=2) + "\n")
 
     _report(inventory, destination)
+    if args.connections:
+        print(
+            f"  note: discovery was limited to {', '.join(args.connections)}, so "
+            f"{destination} now covers only these connections and so will the plan. "
+            "Tell the customer.",
+            file=sys.stderr,
+        )
     return 0
 
 
