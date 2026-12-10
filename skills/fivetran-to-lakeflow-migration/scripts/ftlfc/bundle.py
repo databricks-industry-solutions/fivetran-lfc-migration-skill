@@ -98,6 +98,7 @@ def build_bundle(
     renamed_keys: dict[str, str] | None = None,
     kept_resources: list[str] | None = None,
     table_conflicts: list[dict[str, str]] | None = None,
+    existing_root: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Render a complete bundle as a mapping of relative path -> file contents.
 
@@ -108,12 +109,14 @@ def build_bundle(
     deploy with this bundle) are reported in the README, as are
     ``table_conflicts``: destination tables that already exist and belong to
     something other than this bundle (keys ``target``, ``table``, ``owner``).
+    ``existing_root`` is the parsed ``databricks.yml`` of a bundle being extended;
+    its ``bundle.name`` and ``workspace`` settings are kept (see ``root_config``).
     """
     migratable = [i for i in plan["items"] if not i["blockers"]]
     dev_catalog = dev_catalog_for(plan, dev_catalog)
-    files: dict[str, str] = {
-        "databricks.yml": dump_yaml(_root(plan, bundle_name, host, dev_catalog)),
-    }
+    root = root_config(plan, bundle_name, host, dev_catalog, existing_root)
+    bundle_name = root["bundle"]["name"]
+    files: dict[str, str] = {"databricks.yml": dump_yaml(root)}
 
     for item in migratable:
         key = item["target"]["pipeline_name"]
@@ -141,6 +144,62 @@ def build_bundle(
         table_conflicts=table_conflicts or [],
     )
     return files
+
+
+def root_config(
+    plan: dict[str, Any],
+    bundle_name: str,
+    host: str | None,
+    dev_catalog: str,
+    existing_root: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The ``databricks.yml`` document. When extending an existing bundle, its
+    ``bundle.name`` and its top-level and per-target ``workspace`` settings win:
+    renaming the bundle or moving its root would orphan its deployment state."""
+    root = _root(plan, bundle_name, host, dev_catalog)
+    if not existing_root:
+        return root
+    root["bundle"]["name"] = existing_root["bundle"]["name"]
+    shared = existing_root.get("workspace")
+    for name, spec in root["targets"].items():
+        old = (existing_root.get("targets") or {}).get(name) or {}
+        if "workspace" in old:
+            spec["workspace"] = copy.deepcopy(old["workspace"])
+        elif shared is not None:
+            spec.pop("workspace", None)
+    if shared is None:
+        return root
+    rest = {k: v for k, v in root.items() if k != "bundle"}
+    return {"bundle": root["bundle"], "workspace": copy.deepcopy(shared), **rest}
+
+
+def bundle_roots(root: dict[str, Any], user: str) -> list[str]:
+    """Each target's effective ``workspace.root_path``, with ``${bundle.name}``,
+    ``${bundle.target}`` and ``${workspace.current_user.userName}`` filled in, or
+    ``/Workspace/Users/<user>/.bundle/<bundle_name>/`` where a target sets none.
+    Every root ends in ``/`` and drops a leading ``/Workspace``, so a path is under
+    a root exactly when it starts with it."""
+    name = root["bundle"]["name"]
+    shared = (root.get("workspace") or {}).get("root_path")
+    roots: list[str] = []
+    for target, spec in (root.get("targets") or {"default": {}}).items():
+        path = ((spec or {}).get("workspace") or {}).get("root_path") or shared
+        if not path:
+            path = f"/Workspace/Users/{user}/.bundle/{name}"
+        path = (
+            path.replace("${bundle.name}", name)
+            .replace("${bundle.target}", target)
+            .replace("${workspace.current_user.userName}", user)
+        )
+        if path.startswith("~/"):
+            path = f"/Workspace/Users/{user}/{path[2:]}"
+        roots.append(workspace_relative(path).rstrip("/") + "/")
+    return list(dict.fromkeys(roots))
+
+
+def workspace_relative(path: str) -> str:
+    """``/Workspace/Users/x`` and ``/Users/x`` name the same workspace file."""
+    return path[len("/Workspace") :] if path.startswith("/Workspace/") else path
 
 
 def _root(

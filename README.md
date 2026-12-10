@@ -324,7 +324,8 @@ Calls the Fivetran REST API to inventory all connections, schemas, and tables.
 `--columns` (one request per table, rate-limited) is optional: managed
 connectors read primary keys from the source, so planning does not need it.
 `--connection <id or destination schema>` (repeatable) limits discovery to the
-connections the customer named.
+connections the customer named. The narrowed run overwrites `inventory.json`,
+so the plan covers only those connections.
 
 ### Stage 2: Map
 
@@ -354,10 +355,13 @@ tables.
 
 Write each migration to a new `-o` folder with its own `--name`. The generator
 refuses a folder that already holds resource files the plan does not generate,
-even with `--force`, unless `--keep-existing-resources` is passed. With
-`--databricks-profile` it also gives a pipeline key a suffix when another
-bundle already deploys a pipeline under that name, and warns when a bundle with
-the same name was already deployed. It never binds existing pipelines.
+even with `--force`, unless `--keep-existing-resources` is passed; that flag
+extends the existing bundle and keeps its `bundle.name` and `workspace`
+settings. With `--databricks-profile` it also gives a pipeline key a suffix
+when a pipeline under that name was deployed from outside this bundle's
+`workspace.root_path` folders (another user's bundle of the same name counts),
+and warns when a new bundle's name was already deployed. It never binds
+existing pipelines.
 The `dev` target writes to `<schema>_dev` (a `schema_suffix` bundle variable;
 if the dev catalog does not exist, dev uses the target catalog) and stages in
 `ingestion_staging_dev`,

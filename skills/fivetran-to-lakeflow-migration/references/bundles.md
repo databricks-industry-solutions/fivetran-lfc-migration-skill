@@ -447,7 +447,7 @@ Do not `--auto-approve` a plan containing "recreate pipeline".
 
 ### Name clashes
 
-A pipeline name already used in the workspace fails `bundle deploy` with `409 RESOURCE_CONFLICT` ("already used by another pipeline"). This skill never runs `bundle deployment bind` to adopt that pipeline and never sets `allow_duplicate_names`: the pipeline belongs to another bundle or to a person, and adopting it would let this bundle change or delete it. Give this bundle's pipeline a unique name instead; `generate_bundle.py --databricks-profile` does this by suffixing the key. To see who owns a pipeline, `databricks pipelines get <id>` shows `spec.deployment.metadata_file_path` (`.../.bundle/<bundle name>/<target>/state/metadata.json`) for bundle-deployed pipelines.
+A pipeline name already used in the workspace fails `bundle deploy` with `409 RESOURCE_CONFLICT` ("already used by another pipeline"). This skill never runs `bundle deployment bind` to adopt that pipeline and never sets `allow_duplicate_names`: the pipeline belongs to another bundle or to a person, and adopting it would let this bundle change or delete it. Give this bundle's pipeline a unique name instead; `generate_bundle.py --databricks-profile` does this by suffixing the key. To see who owns a pipeline, `databricks pipelines get <id>` shows `spec.deployment.metadata_file_path` (`.../.bundle/<bundle name>/<target>/state/metadata.json`) for bundle-deployed pipelines. The pipeline is this bundle's only when that path is under one of its targets' effective `workspace.root_path` values; the same bundle name under another user's `.bundle` folder is a different deployment.
 
 ### Table ownership
 

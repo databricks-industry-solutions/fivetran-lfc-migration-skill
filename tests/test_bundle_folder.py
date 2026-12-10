@@ -15,7 +15,13 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import generate_bundle
-from ftlfc.bundle import build_bundle, is_pipeline_name_for, rename_pipeline_keys
+from ftlfc.bundle import (
+    build_bundle,
+    bundle_roots,
+    is_pipeline_name_for,
+    rename_pipeline_keys,
+    root_config,
+)
 from ftlfc.workspace import WorkspaceError, cli_pipeline_search, cli_workspace_path_lookup
 from test_bundle import _item, _plan
 
@@ -23,6 +29,8 @@ OTHER_BUNDLE = (
     "/Workspace/Users/me@example.com/.bundle/fivetran_migration_test/dev/state/metadata.json"
 )
 OWN_BUNDLE = "/Workspace/Users/me@example.com/.bundle/acme/dev/state/metadata.json"
+ANOTHER_USERS_BUNDLE = "/Workspace/Users/jane@example.com/.bundle/acme/dev/state/metadata.json"
+ROOTS = bundle_roots({"bundle": {"name": "acme"}}, "me@example.com")
 
 
 def _pipelines(**deployments: str | None):
@@ -80,23 +88,45 @@ class TestPipelineNameMatch:
 class TestFindNameClashes:
     def test_pipeline_from_another_bundle_is_a_clash(self) -> None:
         search, get = _pipelines(**{"[dev me] lfc-pd-dev": OTHER_BUNDLE})
-        assert generate_bundle.find_name_clashes(["pd"], "acme", search, get) == {"pd": "pd_2"}
+        assert generate_bundle.find_name_clashes(["pd"], ROOTS, search, get) == {"pd": "pd_2"}
 
     def test_pipeline_created_by_hand_is_a_clash(self) -> None:
         search, get = _pipelines(**{"lfc-pd-prod": None})
-        assert generate_bundle.find_name_clashes(["pd"], "acme", search, get) == {"pd": "pd_2"}
+        assert generate_bundle.find_name_clashes(["pd"], ROOTS, search, get) == {"pd": "pd_2"}
 
     def test_pipeline_from_this_bundle_is_not_a_clash(self) -> None:
         search, get = _pipelines(**{"[dev me] lfc-pd-dev": OWN_BUNDLE})
-        assert generate_bundle.find_name_clashes(["pd"], "acme", search, get) == {}
+        assert generate_bundle.find_name_clashes(["pd"], ROOTS, search, get) == {}
+
+    def test_same_bundle_name_under_another_users_folder_is_a_clash(self) -> None:
+        search, get = _pipelines(**{"[dev jane] lfc-pd-dev": ANOTHER_USERS_BUNDLE})
+        assert generate_bundle.find_name_clashes(["pd"], ROOTS, search, get) == {"pd": "pd_2"}
+
+    def test_pipeline_under_this_bundles_shared_prod_root_is_not_a_clash(self) -> None:
+        root = root_config(
+            _plan(_item()),
+            "acme",
+            None,
+            "main_prod_dev",
+            {
+                "bundle": {"name": "acme"},
+                "targets": {
+                    "prod": {"workspace": {"root_path": "/Shared/.bundle/${bundle.name}/prod"}}
+                },
+            },
+        )
+        roots = bundle_roots(root, "me@example.com")
+        shared = "/Workspace/Shared/.bundle/acme/prod/state/metadata.json"
+        search, get = _pipelines(**{"lfc-pd-prod": shared})
+        assert generate_bundle.find_name_clashes(["pd"], roots, search, get) == {}
 
     def test_suffix_skips_names_that_are_also_taken(self) -> None:
         search, get = _pipelines(**{"lfc-pd-dev": OTHER_BUNDLE, "lfc-pd_2-dev": OTHER_BUNDLE})
-        assert generate_bundle.find_name_clashes(["pd"], "acme", search, get) == {"pd": "pd_3"}
+        assert generate_bundle.find_name_clashes(["pd"], ROOTS, search, get) == {"pd": "pd_3"}
 
     def test_suffix_does_not_collide_with_another_key_in_the_plan(self) -> None:
         search, get = _pipelines(**{"lfc-pd-dev": OTHER_BUNDLE})
-        renames = generate_bundle.find_name_clashes(["pd", "pd_2"], "acme", search, get)
+        renames = generate_bundle.find_name_clashes(["pd", "pd_2"], ROOTS, search, get)
         assert renames == {"pd": "pd_3"}
 
     def test_rename_applies_to_pipeline_job_and_gateway(self) -> None:
@@ -113,6 +143,97 @@ class TestFindNameClashes:
         assert pipeline["pd_2"]["name"] == "lfc-pd_2-${bundle.target}"
         assert "`pd` -> `pd_2`" in files["README.md"]
         assert "Do not bind" in files["README.md"]
+
+
+class TestBundleRoots:
+    def test_generated_targets_resolve_variables(self) -> None:
+        root = root_config(_plan(_item()), "acme", None, "main_prod_dev")
+        assert bundle_roots(root, "me@example.com") == [
+            "/Users/me@example.com/.bundle/acme/",
+            "/Users/me@example.com/.bundle/acme/prod/",
+        ]
+
+    def test_shared_root_and_home_shorthand(self) -> None:
+        root = {
+            "bundle": {"name": "acme"},
+            "workspace": {"root_path": "~/bundles/${bundle.name}/${bundle.target}"},
+            "targets": {
+                "dev": {},
+                "prod": {"workspace": {"root_path": "/Workspace/Shared/.bundle/acme/prod"}},
+            },
+        }
+        assert bundle_roots(root, "me@example.com") == [
+            "/Users/me@example.com/bundles/acme/dev/",
+            "/Shared/.bundle/acme/prod/",
+        ]
+
+
+class TestExtendExistingBundle:
+    def _extend(self, tmp_path: Path, *extra: str) -> tuple[int, Path]:
+        folder = tmp_path / "bundle"
+        _seed_leftover_bundle(folder)
+        (folder / "databricks.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "bundle": {"name": "fivetran_migration"},
+                    "workspace": {"host": "https://example.cloud.databricks.com"},
+                    "targets": {
+                        "prod": {"workspace": {"root_path": "/Workspace/Shared/.bundle/fm/prod"}}
+                    },
+                }
+            )
+        )
+        plan_path = _write_plan(tmp_path, _plan(_item()))
+        argv = ["-p", str(plan_path), "-o", str(folder), "--force", "--keep-existing-resources"]
+        return generate_bundle.main([*argv, *extra]), folder
+
+    def test_keeps_the_bundle_name_and_workspace_settings(self, tmp_path, capsys) -> None:
+        code, folder = self._extend(tmp_path, "--name", "acme_2")
+        assert code == 0
+        root = yaml.safe_load((folder / "databricks.yml").read_text())
+        assert root["bundle"]["name"] == "fivetran_migration"
+        assert root["workspace"] == {"host": "https://example.cloud.databricks.com"}
+        assert root["targets"]["prod"]["workspace"] == {
+            "root_path": "/Workspace/Shared/.bundle/fm/prod"
+        }
+        assert "workspace" not in root["targets"]["dev"]
+        assert "--name 'acme_2' is ignored" in capsys.readouterr().err
+
+    def test_extending_checks_ownership_against_the_existing_roots(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        shared = "/Workspace/Shared/.bundle/fm/prod/state/metadata.json"
+        search, get = _pipelines(**{"lfc-sales_abc-prod": shared})
+        monkeypatch.setattr(generate_bundle, "cli_catalog_lookup", lambda p: lambda n: {})
+        monkeypatch.setattr(generate_bundle, "cli_pipeline_search", lambda p: search)
+        monkeypatch.setattr(generate_bundle, "cli_pipeline_lookup", lambda p: get)
+        monkeypatch.setattr(generate_bundle, "cli_current_user", lambda p: "me@example.com")
+        monkeypatch.setattr(generate_bundle, "cli_table_list", lambda p: lambda c, s: [])
+
+        def no_state_check(*args):
+            raise AssertionError("an extended bundle's own state is not a clash")
+
+        monkeypatch.setattr(generate_bundle, "check_bundle_state", no_state_check)
+        code, folder = self._extend(tmp_path, "--databricks-profile", "staging")
+        assert code == 0
+        assert (folder / "resources/sales_abc.pipeline.yml").exists()
+
+    def test_unreadable_databricks_yml_is_refused(self, tmp_path, capsys) -> None:
+        folder = tmp_path / "bundle"
+        folder.mkdir()
+        (folder / "databricks.yml").write_text("include: [resources/*.yml]\n")
+        plan_path = _write_plan(tmp_path, _plan(_item()))
+        argv = ["-p", str(plan_path), "-o", str(folder), "--force", "--keep-existing-resources"]
+        assert generate_bundle.main(argv) == 1
+        assert "has no bundle.name" in capsys.readouterr().err
+
+    def test_user_lookup_failure_skips_ownership_checks(self, monkeypatch, capsys) -> None:
+        def broken(profile):
+            raise WorkspaceError("refresh token is invalid")
+
+        monkeypatch.setattr(generate_bundle, "cli_current_user", broken)
+        assert generate_bundle.own_roots({"bundle": {"name": "acme"}}, "staging") is None
+        assert "pipeline names and destination tables were not checked" in (capsys.readouterr().err)
 
 
 class TestExistingFolder:
@@ -208,7 +329,7 @@ class TestExistingFolder:
 
         monkeypatch.setattr(generate_bundle, "cli_pipeline_search", broken)
         monkeypatch.setattr(generate_bundle, "cli_pipeline_lookup", lambda p: lambda i: None)
-        assert generate_bundle.check_pipeline_names(_plan(_item()), "acme", "staging") == {}
+        assert generate_bundle.check_pipeline_names(_plan(_item()), ROOTS, "staging") == {}
         assert "could not check pipeline names" in capsys.readouterr().err
 
 

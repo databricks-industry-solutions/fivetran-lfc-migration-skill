@@ -64,6 +64,24 @@ def test_no_match_is_an_error_and_writes_nothing(tmp_path, monkeypatch, capsys) 
     assert not out.exists()
 
 
+def test_narrowed_run_says_the_inventory_covers_only_those(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fivetran_discover, "build_client", lambda args: FakeClient())
+    out = tmp_path / "inventory.json"
+    assert fivetran_discover.main(["-o", str(out), "--no-schemas", "--connection", "c_sf"]) == 0
+    assert "covers only these connections" in capsys.readouterr().err
+
+
+def test_full_run_prints_no_narrowing_note(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fivetran_discover, "build_client", lambda args: FakeClient())
+    assert fivetran_discover.main(["-o", str(tmp_path / "i.json"), "--no-schemas"]) == 0
+    assert "covers only" not in capsys.readouterr().err
+
+
+def test_skill_says_a_narrowed_run_overwrites_the_inventory() -> None:
+    skill = (SCRIPTS.parent / "SKILL.md").read_text()
+    assert "narrowed run overwrites `inventory.json`" in skill
+
+
 def test_one_unmatched_name_stops_before_writing(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(fivetran_discover, "build_client", lambda args: FakeClient())
     out = tmp_path / "inventory.json"

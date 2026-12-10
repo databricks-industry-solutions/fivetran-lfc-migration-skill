@@ -14,12 +14,13 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import generate_bundle
-from ftlfc.bundle import build_bundle
+from ftlfc.bundle import build_bundle, bundle_roots
 from ftlfc.workspace import WorkspaceError, cli_table_list
 from test_bundle import _item, _plan
 
 OTHER = "/Workspace/Users/me@example.com/.bundle/fivetran_migration_priyal/dev/state/metadata.json"
 OWN = "/Workspace/Users/me@example.com/.bundle/acme/dev/state/metadata.json"
+ROOTS = bundle_roots({"bundle": {"name": "acme"}}, "me@example.com")
 
 
 def _workspace(tables: dict[tuple[str, str], list[dict]], pipelines: dict[str, dict]):
@@ -64,7 +65,7 @@ class TestTableConflicts:
             {"p1": _pipeline("[dev me] lfc-sales-dev", OTHER)},
         )
         conflicts = generate_bundle.find_table_conflicts(
-            _plan(_item()), "main_prod_dev", "acme", list_tables, get
+            _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
         )
         assert conflicts == [
             {
@@ -82,7 +83,7 @@ class TestTableConflicts:
             {"p1": _pipeline("lfc-x-dev", None)},
         )
         conflicts = generate_bundle.find_table_conflicts(
-            _plan(_item()), "main_prod_dev", "acme", list_tables, get
+            _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
         )
         assert [(c["target"], c["table"]) for c in conflicts] == [
             ("dev", "main_prod_dev.sales_dev.account")
@@ -96,10 +97,21 @@ class TestTableConflicts:
         )
         assert (
             generate_bundle.find_table_conflicts(
-                _plan(_item()), "main_prod_dev", "acme", list_tables, get
+                _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
             )
             == []
         )
+
+    def test_same_bundle_name_from_another_user_is_a_conflict(self) -> None:
+        jane = "/Workspace/Users/jane@example.com/.bundle/acme/dev/state/metadata.json"
+        list_tables, get = _workspace(
+            {("main_prod_dev", "sales_dev"): [{"name": "account", "pipeline_id": "p1"}]},
+            {"p1": _pipeline("[dev jane] lfc-sales_abc-dev", jane)},
+        )
+        conflicts = generate_bundle.find_table_conflicts(
+            _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
+        )
+        assert [c["table"] for c in conflicts] == ["main_prod_dev.sales_dev.account"]
 
     def test_table_owned_by_another_pipeline_in_this_bundle_is_a_conflict(self) -> None:
         list_tables, get = _workspace(
@@ -107,7 +119,7 @@ class TestTableConflicts:
             {"p2": _pipeline("[dev me] lfc-other_conn-dev", OWN)},
         )
         conflicts = generate_bundle.find_table_conflicts(
-            _plan(_item()), "main_prod_dev", "acme", list_tables, get
+            _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
         )
         assert [(c["target"], c["table"]) for c in conflicts] == [
             ("dev", "main_prod_dev.sales_dev.account")
@@ -119,7 +131,7 @@ class TestTableConflicts:
             {("main_prod", "sales"): [{"name": "account", "table_type": "MANAGED"}]}, {}
         )
         conflicts = generate_bundle.find_table_conflicts(
-            _plan(_item()), "main_prod_dev", "acme", list_tables, get
+            _plan(_item()), "main_prod_dev", ROOTS, list_tables, get
         )
         assert conflicts[0]["owner"] == "MANAGED not owned by a pipeline"
 
@@ -128,7 +140,7 @@ class TestTableConflicts:
         item = _item()
         item["objects"].append({**item["objects"][0], "destination_table": "contact"})
         generate_bundle.find_table_conflicts(
-            _plan(item), "dev_cat", "acme", lambda c, s: calls.append((c, s)) or [], lambda i: None
+            _plan(item), "dev_cat", ROOTS, lambda c, s: calls.append((c, s)) or [], lambda i: None
         )
         assert calls == [("dev_cat", "sales_dev"), ("main_prod", "sales")]
 
@@ -149,7 +161,7 @@ class TestTableConflicts:
 
         monkeypatch.setattr(generate_bundle, "cli_table_list", broken)
         monkeypatch.setattr(generate_bundle, "cli_pipeline_lookup", lambda p: lambda i: None)
-        assert generate_bundle.check_tables(_plan(_item()), "dev_cat", "acme", "staging") == []
+        assert generate_bundle.check_tables(_plan(_item()), "dev_cat", ROOTS, "staging") == []
         assert "could not check destination tables" in capsys.readouterr().err
 
     def test_cli_lists_tables_and_treats_a_missing_schema_as_empty(self) -> None:
